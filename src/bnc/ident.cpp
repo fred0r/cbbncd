@@ -12,6 +12,24 @@
 
 #include <openssl/crypto.h>
 
+namespace {
+
+std::string escapeForLog(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  for (unsigned char c : in) {
+    if (c >= 0x20 && c != 0x7f) {
+      out += static_cast<char>(c);
+    }
+    else {
+      out += '?';
+    }
+  }
+  return out;
+}
+
+}
+
 Ident::Ident(BncSession* bncsession) : bncsession(bncsession), active(false) {
 }
 
@@ -34,9 +52,11 @@ void Ident::FDConnected(int sockid) {
 
 void Ident::FDData(int sockid, char* buf, unsigned int buflen) {
   std::string identstr(buf, buflen);
-  while (identstr.length() > 1 && (identstr[identstr.length() - 1] == '\n' || identstr[identstr.length() - 1] == '\r')) {
-    identstr = identstr.substr(0, identstr.length() - 1);
+  size_t lineend = identstr.find_first_of("\r\n");
+  if (lineend != std::string::npos) {
+    identstr.resize(lineend);
   }
+  std::string logstr = escapeForLog(identstr);
   if (identstr.find("USERID") != std::string::npos) {
     size_t pos = identstr.rfind(":");
     if (pos != std::string::npos) {
@@ -51,15 +71,16 @@ void Ident::FDData(int sockid, char* buf, unsigned int buflen) {
       } else {
         user = user.substr(start, user.find_last_not_of(" \t") - start + 1);
       }
-      global->log("[" + sessiontag + "] Received ident response: " + identstr);
+      global->log("[" + sessiontag + "] Received ident response: " + logstr);
       bncsession->ident(user);
       OPENSSL_cleanse(&user[0], user.size());
     }
   }
   else {
-    global->log("[" + sessiontag + "] Received unknown ident response: " + identstr);
+    global->log("[" + sessiontag + "] Received unknown ident response: " + logstr);
     noIdent();
   }
+  OPENSSL_cleanse(&logstr[0], logstr.size());
   OPENSSL_cleanse(&identstr[0], identstr.size());
   global->getIOManager()->closeSocket(sockid);
   deactivate();
