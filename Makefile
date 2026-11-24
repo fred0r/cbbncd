@@ -2,17 +2,13 @@
 
 SHELL := /bin/sh
 
-HAS_PBKDF2 := $(shell openssl enc -pbkdf2 > /dev/null 2>&1 < /dev/null; echo $$?)
-ifeq ($(HAS_PBKDF2), 0)
-PBKDF2_FLAG := -pbkdf2
-endif
-AES256_CMD = openssl enc -a -A $(PBKDF2_FLAG) -aes-256-cbc -md sha256
+CRYPTTOOL = crypttool
 
 LINK = src/core/libcore.a -lssl -lpthread -lcrypto
 
 all: application
 
-application: core
+application: core $(CRYPTTOOL)
 # This mess is unreadable. I really really wanted to put the config in the Makefile. I'm sorry.
 	$(eval LASTPORT := $(shell cat .last 2>/dev/null|grep 'port='|cut -d '=' -f 2))
 	$(eval LASTPORT := $(shell if [ -n "$(LASTPORT)" ]; then echo $(LASTPORT); else echo "65432"; fi))
@@ -63,16 +59,19 @@ application: core
 	$(eval ENCRYPT := $(shell if ( [ "$(USETRAFFIC)" = "false" ] || [ -n "$(USEKEY)" ]) && [ -z "$(DATA)" ] && ( [ -z "$(PORT)" ] || [ -z "$(HOST)" ] || [ -z "$(IDENT)" ] || [ -z "$(IPIF)" ] || [ -z "$(TRAFFIC)" ]); then echo $$(read -p "Encrypt data [y]: " REPLY; if [ -z "$$REPLY" ] || [ "$$REPLY" != "n" ]; then echo "1"; else echo ""; fi); fi))
 	$(eval LASTDATA := port=$(USEPORT);host=$(USEHOST);ident=$(USEIDENT);noidnt=$(USENOIDNT);bind=$(USEBIND);ipif=$(USEIPIF);traffic=$(USETRAFFIC);nat=$(USENAT);natip=$(USENATIP);pasvportrange=$(USEPASVPORTRANGE);autogencert=$(USEAUTOGENCERT);certfile=$(USECERTFILE);keyfile=$(USEKEYFILE))
 	$(eval AGGDATA := port=$(USEPORT);host=$(USEHOST);ident=$(USEIDENT);noidnt=$(USENOIDNT);bind=$(USEBIND);ipif=$(USEIPIF);traffic=$(USETRAFFIC);nat=$(USENAT);natip=$(USENATIP);pasvportrange=$(USEPASVPORTRANGE);cert=$(USECERT);key=$(USEKEY))
-	$(eval ENCDATA := $(shell if [ -n "$(ENCRYPT)" ]; then echo -n "$(AGGDATA)" | $(AES256_CMD); fi))
+	$(eval ENCDATA := $(shell if [ -n "$(ENCRYPT)" ]; then echo -n "$(AGGDATA)" | ./$(CRYPTTOOL); fi))
 	@rm -f .last
 	@if [ -z "$(DATA)" ] && ( [ -z "$(ENCRYPT)" ] || [ -z "$(ENCDATA)" ] ); then echo "$(LASTDATA)" | sed s/\;/\\n/g > .last; fi
-	@if [ -n "$(ENCRYPT)" ] && [ -z "$(ENCDATA)" ]; then echo -e "WARNING: Proceeding without encryption."; fi
+	@if [ -n "$(ENCRYPT)" ] && [ -z "$(ENCDATA)" ]; then echo -e "ERROR: Encryption failed. Aborting."; exit 1; fi
 	$(eval DATA := $(shell if [ -z "$(DATA)" ]; then echo $$(if [ -n "$(ENCDATA)" ]; then echo $(ENCDATA); else echo "$(AGGDATA)"; fi); fi))
 	$(CXX) $(ALLFLAGS) -o cbbncd -DBNCDATA="\"$(DATA)\"" -DVERSION=$(VERSION) -DBUILDTIME=$(DATE) -DBOXTAG=$(BOXTAG) $(wildcard src/*.cpp src/bnc/*.cpp src/ftp/*.cpp) $(LINK)
+
+$(CRYPTTOOL): tools/crypttool.cpp src/crypto.cpp src/crypto.h src/core/types.h
+	$(CXX) $(ALLFLAGS) -Isrc -o $(CRYPTTOOL) tools/crypttool.cpp src/crypto.cpp -lcrypto
 
 core:
 	@+$(MAKE) -C src/core
 
 clean:
 	@+$(MAKE) -C src/core clean
-	rm -f .last cbbncd
+	rm -f .last cbbncd $(CRYPTTOOL)

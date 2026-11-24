@@ -42,13 +42,18 @@ bool FTPResponseParser::parse(const char* newdata, unsigned int newdatalen) {
   char* loc = 0;
   if (databufpos >= 5 && databuf[databufpos - 1] == '\n') {
     loc = databuf + databufpos - 5;
-    while (loc >= databuf) {
-      if (isdigit(*loc) && isdigit(*(loc+1)) && isdigit(*(loc+2))) {
-        if ((*(loc+3) == ' ' || *(loc+3) == '\n') && (loc == databuf || *(loc-1) == '\n')) {
+    while (true) {
+      if (isdigit(static_cast<unsigned char>(loc[0])) &&
+          isdigit(static_cast<unsigned char>(loc[1])) &&
+          isdigit(static_cast<unsigned char>(loc[2]))) {
+        if ((loc[3] == ' ' || loc[3] == '\n') && (loc == databuf || loc[-1] == '\n')) {
           messagecomplete = true;
-          databufcode = atoi(std::string(loc, 3).data());
+          databufcode = (loc[0] - '0') * 100 + (loc[1] - '0') * 10 + (loc[2] - '0');
           break;
         }
+      }
+      if (loc == databuf) {
+        break;
       }
       --loc;
     }
@@ -57,7 +62,7 @@ bool FTPResponseParser::parse(const char* newdata, unsigned int newdatalen) {
     if (databufcode == 550) {
       // workaround for a glftpd bug causing an extra row '550 Unable to load your own user file!.' on retr/stor
       char* bufend = databuf + databufpos;
-      if (loc + 34 <= bufend && *(loc+4) == 'U' && *(loc+5) == 'n' && *(loc+28) == 'u' && *(loc+33) == 'f') {
+      if (bufend - loc >= 34 && *(loc+4) == 'U' && *(loc+5) == 'n' && *(loc+28) == 'u' && *(loc+33) == 'f') {
         databufpos = 0;
         complete = false;
         return false;
@@ -67,8 +72,10 @@ bool FTPResponseParser::parse(const char* newdata, unsigned int newdatalen) {
       complete = true;
     }
   }
-  else if (newdatalen == databufpos && newdatalen >= 3 && (!isdigit(*databuf) ||
-           !isdigit(*(databuf+1)) || !isdigit(*(databuf+2))))
+  else if (newdatalen == databufpos && newdatalen >= 3 &&
+           (!isdigit(static_cast<unsigned char>(databuf[0])) ||
+            !isdigit(static_cast<unsigned char>(databuf[1])) ||
+            !isdigit(static_cast<unsigned char>(databuf[2]))))
   {
     databufcode = 0;
     return true;

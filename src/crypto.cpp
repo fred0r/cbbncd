@@ -1,5 +1,6 @@
 #include "crypto.h"
 
+#include <cctype>
 #include <climits>
 #include <cstring>
 #include <arpa/inet.h>
@@ -27,8 +28,9 @@ unsigned char hex2uc(char c) {
   if (c >= '0' && c <= '9') {
     return c - '0';
   }
-  if (tolower(c) >= 'a' && tolower(c) <= 'f') {
-    return c - 'W';
+  unsigned char lower = static_cast<unsigned char>(std::tolower(static_cast<unsigned char>(c)));
+  if (lower >= 'a' && lower <= 'f') {
+    return lower - 'a' + 10;
   }
   return 0;
 }
@@ -63,8 +65,14 @@ void Crypto::encrypt(const Core::BinaryData & indata, const Core::BinaryData & p
   }
 
   unsigned char key[32];
-  PKCS5_PBKDF2_HMAC(reinterpret_cast<const char*>(pass.data()), pass.size(),
-                     salt, sizeof(salt), NEW_KDF_ITER, digest(), sizeof(key), key);
+  if (PKCS5_PBKDF2_HMAC(reinterpret_cast<const char*>(pass.data()), pass.size(),
+                        salt, sizeof(salt), NEW_KDF_ITER, digest(), sizeof(key), key) != 1) {
+    OPENSSL_cleanse(key, sizeof(key));
+    OPENSSL_cleanse(salt, sizeof(salt));
+    OPENSSL_cleanse(iv, sizeof(iv));
+    outdata.resize(0);
+    return;
+  }
 
   EVP_CIPHER_CTX * ctx = EVP_CIPHER_CTX_new();
   if (!ctx) {
@@ -186,11 +194,18 @@ void Crypto::decrypt(const Core::BinaryData & indata, const Core::BinaryData & p
   size_t ciphertext_len = indata.size() - pos - NEW_GCM_TAG_LENGTH;
 
   unsigned char key[32];
-  PKCS5_PBKDF2_HMAC(reinterpret_cast<const char*>(pass.data()), pass.size(),
-                     salt, saltlen, NEW_KDF_ITER, digest(), sizeof(key), key);
+  if (PKCS5_PBKDF2_HMAC(reinterpret_cast<const char*>(pass.data()), pass.size(),
+                        salt, saltlen, NEW_KDF_ITER, digest(), sizeof(key), key) != 1) {
+    OPENSSL_cleanse(key, sizeof(key));
+    OPENSSL_cleanse(iv, sizeof(iv));
+    outdata.resize(0);
+    return;
+  }
 
   EVP_CIPHER_CTX * ctx = EVP_CIPHER_CTX_new();
   if (!ctx) {
+    OPENSSL_cleanse(key, sizeof(key));
+    OPENSSL_cleanse(iv, sizeof(iv));
     outdata.resize(0);
     return;
   }
@@ -247,6 +262,10 @@ void Crypto::decryptLegacy(const Core::BinaryData & indata, const Core::BinaryDa
   }
 
   EVP_CIPHER_CTX * ctx = EVP_CIPHER_CTX_new();
+  if (!ctx) {
+    outdata.resize(0);
+    return;
+  }
   const EVP_CIPHER * cipherp = EVP_aes_256_cbc();
 
   int keylen = EVP_CIPHER_key_length(cipherp);
@@ -254,13 +273,23 @@ void Crypto::decryptLegacy(const Core::BinaryData & indata, const Core::BinaryDa
   unsigned char* key = tmpkeyiv;
   unsigned char* iv = tmpkeyiv + keylen;
 #if OPENSSL_VERSION_NUMBER < 0x10000000L
-  EVP_BytesToKey(cipherp, digest(), &indata[SALT_STRING_LENGTH - SALT_LENGTH], !pass.empty() ? pass.data() : NULL,
-                 pass.size(), 1, key, iv);
+  if (EVP_BytesToKey(cipherp, digest(), &indata[SALT_STRING_LENGTH - SALT_LENGTH], !pass.empty() ? pass.data() : NULL,
+                     pass.size(), 1, key, iv) <= 0) {
+    EVP_CIPHER_CTX_free(ctx);
+    OPENSSL_cleanse(tmpkeyiv, sizeof(tmpkeyiv));
+    outdata.resize(0);
+    return;
+  }
 #else
   int ivlen = EVP_CIPHER_iv_length(cipherp);
-  PKCS5_PBKDF2_HMAC(reinterpret_cast<const char*>(pass.data()), pass.size(),
-                    &indata[SALT_STRING_LENGTH - SALT_LENGTH], SALT_LENGTH,
-                    LEGACY_DEFAULT_ITER, digest(), keylen + ivlen, tmpkeyiv);
+  if (PKCS5_PBKDF2_HMAC(reinterpret_cast<const char*>(pass.data()), pass.size(),
+                        &indata[SALT_STRING_LENGTH - SALT_LENGTH], SALT_LENGTH,
+                        LEGACY_DEFAULT_ITER, digest(), keylen + ivlen, tmpkeyiv) != 1) {
+    EVP_CIPHER_CTX_free(ctx);
+    OPENSSL_cleanse(tmpkeyiv, sizeof(tmpkeyiv));
+    outdata.resize(0);
+    return;
+  }
 #endif
   outdata.resize(indata.size() + EVP_CIPHER_block_size(cipherp));
   int writelen = 0;
@@ -304,32 +333,40 @@ void Crypto::sha256(const Core::BinaryData & indata, Core::BinaryData & outdata)
 }
 
 void Crypto::base64Encode(const Core::BinaryData & indata, Core::BinaryData & outdata) {
-  if (indata.empty()) {
+  if (indata.empty() || indata.size() > static_cast<size_t>(INT_MAX)) {
     outdata.resize(0);
     return;
   }
   outdata.resize((indata.size() / 3 + ((indata.size() % 3) ? 1 : 0)) * 4 + 1);
-  int bytes = EVP_EncodeBlock(&outdata[0], &indata[0], indata.size());
-  outdata.resize(bytes);
-}
-
-void Crypto::base64Decode(const Core::BinaryData & indata, Core::BinaryData & outdata) {
-  if (indata.empty()) {
+  int bytes = EVP_EncodeBlock(&outdata[0], &indata[0], static_cast<int>(indata.size()));
+  if (bytes < 0) {
     outdata.resize(0);
     return;
   }
-  int pos = indata.size();
-  int padding = 0;
-  while (--pos >= 0 && indata[pos] == '=') {
+  outdata.resize(static_cast<size_t>(bytes));
+}
+
+void Crypto::base64Decode(const Core::BinaryData & indata, Core::BinaryData & outdata) {
+  if (indata.empty() || indata.size() % 4 != 0 || indata.size() > static_cast<size_t>(INT_MAX)) {
+    outdata.resize(0);
+    return;
+  }
+  size_t padding = 0;
+  while (padding < indata.size() && indata[indata.size() - 1 - padding] == '=') {
     ++padding;
   }
-  unsigned int outsize = indata.size() / 4 * 3;
-  outdata.resize(outsize);
-  EVP_DecodeBlock(&outdata[0], &indata[0], indata.size());
-  if (static_cast<unsigned int>(padding) > outsize) {
-    padding = outsize;
+  if (padding > 2) {
+    outdata.resize(0);
+    return;
   }
-  outdata.resize(outsize - padding);
+  size_t outsize = indata.size() / 4 * 3;
+  outdata.resize(outsize);
+  int decoded = EVP_DecodeBlock(&outdata[0], &indata[0], static_cast<int>(indata.size()));
+  if (decoded < 0 || static_cast<size_t>(decoded) < padding) {
+    outdata.resize(0);
+    return;
+  }
+  outdata.resize(static_cast<size_t>(decoded) - padding);
 }
 
 bool Crypto::isMostlyASCII(const Core::BinaryData& data) {

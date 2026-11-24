@@ -155,6 +155,10 @@ Configuration parseData(const std::string& data) {
           std::cerr << "Error: Passive port range out of range (1-65535). Exiting." << std::endl;
           exit(1);
         }
+        if (first > last) {
+          std::cerr << "Error: Passive port range start must not exceed end. Exiting." << std::endl;
+          exit(1);
+        }
         cfg.pasvportfirst = first;
         cfg.pasvportlast = last;
       }
@@ -168,6 +172,16 @@ Configuration parseData(const std::string& data) {
     }
     else if (key == "key") {
       cfg.key = value;
+    }
+  }
+  if (cfg.siteaddrs.empty()) {
+    std::cerr << "Error: No target host specified. Exiting." << std::endl;
+    exit(1);
+  }
+  for (const Address& addr : cfg.siteaddrs) {
+    if (addr.host.empty()) {
+      std::cerr << "Error: Invalid target host specified. Exiting." << std::endl;
+      exit(1);
     }
   }
   return cfg;

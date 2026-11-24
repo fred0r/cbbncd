@@ -154,9 +154,14 @@ void BncSessionClient::FDData(int sockid, char* data, unsigned int datalen) {
       case ResponseCatch::PASV:
         if (responseparser.getResponseCode() == 227) {
           std::string response = std::string(respdata, respdatalen);
-          size_t start = response.find('(') + 1;
-          size_t end = response.find(')');
-          std::string pasvstring = response.substr(start, end - start);
+          size_t open = response.find('(');
+          size_t close = response.find(')');
+          if (open == std::string::npos || close == std::string::npos || close <= open + 1) {
+            global->log("[" + sessiontag + "] Caught malformatted PASV response, ignoring. (" + response + ")");
+            break;
+          }
+          size_t start = open + 1;
+          std::string pasvstring = response.substr(start, close - start);
           int count = 0;
           for (unsigned int i = 0; i < pasvstring.length(); i++) {
             if (pasvstring[i] == ',') count++;
@@ -174,7 +179,7 @@ void BncSessionClient::FDData(int sockid, char* data, unsigned int datalen) {
             global->log("[" + sessiontag + "] Caught PASV response, preparing traffic bounce session");
             int boundport = tbncsessions->activate(Core::AddressFamily::IPV4, Core::AddressFamily::IPV4, addr, port, sessiontag);
             if (boundport != -1) {
-              modifiedresponse = response.substr(0, start) + toPASVString(rewriteaddr4, boundport) + response.substr(end);
+              modifiedresponse = response.substr(0, start) + toPASVString(rewriteaddr4, boundport) + response.substr(close);
               global->log("[" + sessiontag + "] Rewriting PASV string " + addr + ":" + std::to_string(port) +
                 " -> " + rewriteaddr4 + ":" + std::to_string(boundport));
               break;
@@ -191,9 +196,14 @@ void BncSessionClient::FDData(int sockid, char* data, unsigned int datalen) {
       case ResponseCatch::EPSV:
         if (responseparser.getResponseCode() == 229) {
           std::string response = std::string(respdata, respdatalen);
-          size_t start = response.find('(') + 1;
-          size_t end = response.find(')');
-          std::string epsvstring = response.substr(start, end - start);
+          size_t open = response.find('(');
+          size_t close = response.find(')');
+          if (open == std::string::npos || close == std::string::npos || close <= open + 1) {
+            global->log("[" + sessiontag + "] Caught malformatted EPSV response, ignoring. (" + response + ")");
+            break;
+          }
+          size_t start = open + 1;
+          std::string epsvstring = response.substr(start, close - start);
           Core::AddressFamily addrfam;
           std::string addr;
           int port;
@@ -221,12 +231,12 @@ void BncSessionClient::FDData(int sockid, char* data, unsigned int datalen) {
               }
               else if (addr.empty()) {
                 std::string rewrittenepsv = toExtendedPASVString(boundport);
-                modifiedresponse = response.substr(0, start) + rewrittenepsv + response.substr(end);
+                modifiedresponse = response.substr(0, start) + rewrittenepsv + response.substr(close);
                 global->log("[" + sessiontag + "] Rewriting EPSV string " + epsvstring + " -> " + rewrittenepsv);
               }
               else {
                 std::string rewrittenepsv = toExtendedPASVString(originaddrfam, rewriteaddr, boundport);
-                modifiedresponse = response.substr(0, start) + rewrittenepsv + response.substr(end);
+                modifiedresponse = response.substr(0, start) + rewrittenepsv + response.substr(close);
                 global->log("[" + sessiontag + "] Rewriting EPSV string " + epsvstring + " -> " + rewrittenepsv);
               }
               break;

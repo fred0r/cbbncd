@@ -64,12 +64,12 @@ unsigned int FTPCommandParser::getCommandDataLength() const {
 
 std::string FTPCommandParser::getCommandTrimmedUpper() const {
   std::string command(databuf, databufpos);
-  int cutafterpos = command.length() - 1;
-  while (cutafterpos >= 0 && (command[cutafterpos] == '\n' || command[cutafterpos] == '\r')) {
+  size_t cutafterpos = command.length();
+  while (cutafterpos > 0 && (command[cutafterpos - 1] == '\n' || command[cutafterpos - 1] == '\r')) {
     --cutafterpos;
   }
-  for (int i = 0; i <= cutafterpos; ++i) {
-    command[i] = std::toupper(command[i]);
+  for (size_t i = 0; i < cutafterpos; ++i) {
+    command[i] = static_cast<char>(std::toupper(static_cast<unsigned char>(command[i])));
   }
-  return command.substr(0, cutafterpos + 1);
+  return command.substr(0, cutafterpos);
 }

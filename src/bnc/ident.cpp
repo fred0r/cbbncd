@@ -75,6 +75,10 @@ void Ident::FDData(int sockid, char* buf, unsigned int buflen) {
       bncsession->ident(user);
       OPENSSL_cleanse(&user[0], user.size());
     }
+    else {
+      global->log("[" + sessiontag + "] Received malformatted ident response: " + logstr);
+      noIdent();
+    }
   }
   else {
     global->log("[" + sessiontag + "] Received unknown ident response: " + logstr);

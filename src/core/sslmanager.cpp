@@ -157,15 +157,16 @@ X509* createSelfSignedCertificate(EVP_PKEY* pkey) {
   ASN1_INTEGER_set(X509_get_serialNumber(x509), 1);
   X509_gmtime_adj(X509_get_notBefore(x509), 0);
   X509_gmtime_adj(X509_get_notAfter(x509), 31536000L);
-  X509_NAME* name = X509_get_subject_name(x509);
+  const X509_NAME* name = X509_get_subject_name(x509);
   if (!name) {
     getLogger()->log("SSLManager", "X509_get_subject_name failed: " + SSLErrors(), LogLevel::ERROR);
     X509_free(x509);
     return nullptr;
   }
-  if (!X509_NAME_add_entry_by_txt(name, "C", MBSTRING_ASC, (unsigned char*)CERT_COUNTRY, -1, -1, 0) ||
-      !X509_NAME_add_entry_by_txt(name, "O", MBSTRING_ASC, (unsigned char*)CERT_CORP, -1, -1, 0) ||
-      !X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC, (unsigned char*)CERT_FQDN, -1, -1, 0))
+  X509_NAME* writablename = const_cast<X509_NAME*>(name);
+  if (!X509_NAME_add_entry_by_txt(writablename, "C", MBSTRING_ASC, (unsigned char*)CERT_COUNTRY, -1, -1, 0) ||
+      !X509_NAME_add_entry_by_txt(writablename, "O", MBSTRING_ASC, (unsigned char*)CERT_CORP, -1, -1, 0) ||
+      !X509_NAME_add_entry_by_txt(writablename, "CN", MBSTRING_ASC, (unsigned char*)CERT_FQDN, -1, -1, 0))
   {
     getLogger()->log("SSLManager", "X509_NAME_add_entry_by_txt failed: " + SSLErrors(), LogLevel::ERROR);
     X509_free(x509);
@@ -189,10 +190,16 @@ X509* createSelfSignedCertificate(EVP_PKEY* pkey) {
   return x509;
 }
 
-std::string ip2Str(ASN1_OCTET_STRING* ip) {
-  socklen_t addrlen = ip->length == 4 ? INET_ADDRSTRLEN : INET6_ADDRSTRLEN;
+std::string ip2Str(const ASN1_OCTET_STRING* ip) {
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+  int iplen = static_cast<int>(ASN1_STRING_get_length(ip));
+#else
+  int iplen = ASN1_STRING_length(ip);
+#endif
+  const unsigned char* ipdata = ASN1_STRING_get0_data(ip);
+  socklen_t addrlen = iplen == 4 ? INET_ADDRSTRLEN : INET6_ADDRSTRLEN;
   char buf[INET6_ADDRSTRLEN];
-  if (!inet_ntop(ip->length == 4 ? AF_INET : AF_INET6, ip->data, buf, addrlen)) {
+  if (!inet_ntop(iplen == 4 ? AF_INET : AF_INET6, ipdata, buf, addrlen)) {
     getLogger()->log("SSLManager", "inet_ntop failed: " + util::getStrError(errno), LogLevel::ERROR);
     return "";
   }
@@ -229,20 +236,26 @@ std::list<std::string> getCertSubjectAltNames(X509* cert) {
 }
 
 std::string getCertCommonName(X509* cert) {
-  X509_NAME* subjectName = X509_get_subject_name(cert);
+  const X509_NAME* subjectName = X509_get_subject_name(cert);
   if (!subjectName) {
     getLogger()->log("SSLManager", "X509_get_subject_name failed.", LogLevel::ERROR);
     return "";
   }
   int idx = X509_NAME_get_index_by_NID(subjectName, NID_commonName, -1);
-  X509_NAME_ENTRY* entry = X509_NAME_get_entry(subjectName, idx);
+  if (idx < 0) {
+    return "";
+  }
+  const X509_NAME_ENTRY* entry = X509_NAME_get_entry(subjectName, idx);
   if (entry) {
-    ASN1_STRING* entryData = X509_NAME_ENTRY_get_data(entry);
+    const ASN1_STRING* entryData = X509_NAME_ENTRY_get_data(entry);
     if (entryData) {
       unsigned char* host;
-      int length = ASN1_STRING_to_UTF8(&host, entryData);
+      int length = ASN1_STRING_to_UTF8(&host, const_cast<ASN1_STRING*>(entryData));
       if (length >= 0) {
-        std::string hostString((char*)host);
+        std::string hostString;
+        if (length > 0) {
+          hostString.assign((char*)host, length);
+        }
         OPENSSL_free(host);
         return hostString;
       }

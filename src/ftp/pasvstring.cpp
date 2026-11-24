@@ -57,7 +57,7 @@ bool fromPASVString(const std::string& pasv, std::string& addr, int& port) {
   addr[sep3] = '.';
   addr = addr.substr(0, sep4);
   try {
-    int major = std::stoi(pasv.substr(sep4 + 1, sep5 - sep4 + 1));
+    int major = std::stoi(pasv.substr(sep4 + 1, sep5 - sep4 - 1));
     int minor = std::stoi(pasv.substr(sep5 + 1));
     if (major < 0 || major > 255 || minor < 0 || minor > 255) {
       return false;

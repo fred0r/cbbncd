@@ -33,7 +33,7 @@ ListenPortManager::~ListenPortManager() {
 }
 
 void ListenPortManager::setPortRange(int first, int last) {
-  assert (last > first);
+  assert (last >= first);
   firstport = first;
   lastport = last;
   availableports.resize(last - first + 1);
