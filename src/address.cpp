@@ -1,5 +1,7 @@
 #include "address.h"
 
+#include <stdexcept>
+
 #include "util.h"
 
 namespace {

@@ -30,8 +30,11 @@ void Ident::FDConnected(int sockid) {
 
 void Ident::FDData(int sockid, char* buf, unsigned int buflen) {
   std::string identstr(buf, buflen);
-  while (identstr.length() > 1 && (identstr[identstr.length() - 1] == '\n' || identstr[identstr.length() - 1] == '\r')) {
-    identstr = identstr.substr(0, identstr.length() - 1);
+  for (size_t i = 0; i < identstr.length(); ++i) {
+    if (identstr[i] == '\n' || identstr[i] == '\r') {
+      identstr = identstr.substr(0, i);
+      break;
+    }
   }
   if (identstr.find("USERID") != std::string::npos) {
     size_t pos = identstr.rfind(":");

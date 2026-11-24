@@ -182,3 +182,5 @@ void Crypto::fromHex(const std::string& indata, Core::BinaryData& outdata) {
     outdata[i] = hex2uc(indata[i * 2]) * 16 + hex2uc(indata[i * 2 + 1]);
   }
 }
+
+
