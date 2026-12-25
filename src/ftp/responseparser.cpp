@@ -59,18 +59,7 @@ bool FTPResponseParser::parse(const char* newdata, unsigned int newdatalen) {
     }
   }
   if (messagecomplete) {
-    if (databufcode == 550) {
-      // workaround for a glftpd bug causing an extra row '550 Unable to load your own user file!.' on retr/stor
-      char* bufend = databuf + databufpos;
-      if (bufend - loc >= 34 && *(loc+4) == 'U' && *(loc+5) == 'n' && *(loc+28) == 'u' && *(loc+33) == 'f') {
-        databufpos = 0;
-        complete = false;
-        return false;
-      }
-    }
-    else {
-      complete = true;
-    }
+    complete = true;
   }
   else if (newdatalen == databufpos && newdatalen >= 3 &&
            (!isdigit(static_cast<unsigned char>(databuf[0])) ||

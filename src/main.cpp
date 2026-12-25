@@ -58,6 +58,11 @@ struct Configuration {
   int pasvportlast = 50100;
   std::string cert;
   std::string key;
+  std::string mldsacert;
+  std::string mldsakey;
+  std::string slhdsacert;
+  std::string slhdsakey;
+  std::string tlsgroups = "X25519:secp256r1:secp384r1:secp521r1";
 };
 
 void showInput(bool show) {
@@ -173,6 +178,23 @@ Configuration parseData(const std::string& data) {
     else if (key == "key") {
       cfg.key = value;
     }
+    else if (key == "mldsacert") {
+      cfg.mldsacert = value;
+    }
+    else if (key == "mldsakey") {
+      cfg.mldsakey = value;
+    }
+    else if (key == "slhdsacert") {
+      cfg.slhdsacert = value;
+    }
+    else if (key == "slhdsakey") {
+      cfg.slhdsakey = value;
+    }
+    else if (key == "tlsgroups" || key == "tls_groups" || key == "curveslist" || key == "curves_list") {
+      if (!value.empty()) {
+        cfg.tlsgroups = value;
+      }
+    }
   }
   if (cfg.siteaddrs.empty()) {
     std::cerr << "Error: No target host specified. Exiting." << std::endl;
@@ -185,6 +207,27 @@ Configuration parseData(const std::string& data) {
     }
   }
   return cfg;
+}
+
+bool loadCertKeyPair(const std::string& certb64, const std::string& keyb64, const std::string& label) {
+  if (certb64.empty() != keyb64.empty()) {
+    std::cerr << "Error: both " << label << " certificate and key must be provided. Exiting." << std::endl;
+    return false;
+  }
+  if (certb64.empty()) {
+    return true;
+  }
+  Core::BinaryData certdata;
+  Core::BinaryData keydata;
+  Crypto::base64Decode(Core::BinaryData(certb64.begin(), certb64.end()), certdata);
+  Crypto::base64Decode(Core::BinaryData(keyb64.begin(), keyb64.end()), keydata);
+  bool ok = Core::SSLManager::addCertKeyPair(keydata, certdata);
+  OPENSSL_cleanse(keydata.data(), keydata.size());
+  OPENSSL_cleanse(certdata.data(), certdata.size());
+  if (!ok) {
+    std::cerr << "Error: failed to load " << label << " certificate and private key. Exiting." << std::endl;
+  }
+  return ok;
 }
 
 }
@@ -237,6 +280,35 @@ int main(int argc, char** argv) {
 
   std::cerr << Version::tag() << " " << Version::version() << " (built " << Version::compileTime() << ")" << std::endl;
 
+  Core::SSLManager::init();
+  if (!Core::SSLManager::setTLSGroups(cfg.tlsgroups)) {
+    std::cerr << "Error: invalid TLS_GROUPS value '" << cfg.tlsgroups << "'. Exiting." << std::endl;
+    return 1;
+  }
+  if (!loadCertKeyPair(cfg.cert, cfg.key, "TLS") ||
+      !loadCertKeyPair(cfg.mldsacert, cfg.mldsakey, "ML-DSA") ||
+      !loadCertKeyPair(cfg.slhdsacert, cfg.slhdsakey, "SLH-DSA")) {
+    return 1;
+  }
+  if (!cfg.cert.empty()) {
+    OPENSSL_cleanse(&cfg.cert[0], cfg.cert.size());
+  }
+  if (!cfg.key.empty()) {
+    OPENSSL_cleanse(&cfg.key[0], cfg.key.size());
+  }
+  if (!cfg.mldsacert.empty()) {
+    OPENSSL_cleanse(&cfg.mldsacert[0], cfg.mldsacert.size());
+  }
+  if (!cfg.mldsakey.empty()) {
+    OPENSSL_cleanse(&cfg.mldsakey[0], cfg.mldsakey.size());
+  }
+  if (!cfg.slhdsacert.empty()) {
+    OPENSSL_cleanse(&cfg.slhdsacert[0], cfg.slhdsacert.size());
+  }
+  if (!cfg.slhdsakey.empty()) {
+    OPENSSL_cleanse(&cfg.slhdsakey[0], cfg.slhdsakey.size());
+  }
+
   if (daemon) {
     daemonize();
   }
@@ -282,16 +354,5 @@ int main(int argc, char** argv) {
   std::shared_ptr<Bnc> bnc = std::make_shared<Bnc>(cfg.listenport, cfg.siteaddrs, cfg.ident, cfg.noidnt, cfg.traffic, cfg.nat, cfg.natips, cfg.pasvportfirst, cfg.pasvportlast);
   wm->init("cbbncd");
   iom->init("cbbncd");
-  if (!cfg.cert.empty() && !cfg.key.empty()) {
-    Core::BinaryData certdata;
-    Core::BinaryData keydata;
-    Crypto::base64Decode(Core::BinaryData(cfg.cert.begin(), cfg.cert.end()), certdata);
-    Crypto::base64Decode(Core::BinaryData(cfg.key.begin(), cfg.key.end()), keydata);
-    Core::SSLManager::addCertKeyPair(keydata, certdata);
-    OPENSSL_cleanse(keydata.data(), keydata.size());
-    OPENSSL_cleanse(certdata.data(), certdata.size());
-    OPENSSL_cleanse(&cfg.key[0], cfg.key.size());
-    OPENSSL_cleanse(&cfg.cert[0], cfg.cert.size());
-  }
   tp->tickerLoop();
 }

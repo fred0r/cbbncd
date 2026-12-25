@@ -25,6 +25,12 @@ public:
   /* Clear all loaded cert/key pairs */
   static void clearCertKeyPairs();
 
+  /* Configure the TLS key-exchange group preference list (colon separated).
+   * Applies to both the client and server contexts. Must be called after
+   * init(). Returns false if OpenSSL rejects the group list.
+   */
+  static bool setTLSGroups(const std::string& groups);
+
   /* Must be called by every thread intending to issue OpenSSL commands */
   static void init();
 

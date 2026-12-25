@@ -49,6 +49,8 @@ const int ELLIPTIC_CURVE = NID_X9_62_prime256v1;
 
 std::recursive_mutex g_lock;
 
+std::string g_tls_groups;
+
 std::string SSLErrors() {
   std::string errstr;
   unsigned long err = 0;
@@ -60,18 +62,59 @@ std::string SSLErrors() {
   return errstr;
 }
 
-struct SSLContextInfo {
-  SSLContextInfo() : ctx(nullptr), pkey(nullptr), cert(nullptr) {}
-  SSLContextInfo(SSL_CTX* ctx, EVP_PKEY* pkey, X509* cert) : ctx(ctx), pkey(pkey) , cert(cert) {}
-  SSL_CTX* ctx;
+struct CertKeyPair {
   EVP_PKEY* pkey;
   X509* cert;
 };
 
 bool g_initialized = false;
-SSL_CTX* g_clientcontext;
-std::list<SSLContextInfo> g_contexts;
-std::map<std::string, SSLContextInfo&> g_contexthosts;
+SSL_CTX* g_clientcontext = nullptr;
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+SSL_CTX* g_servercontext = nullptr;
+#else
+std::list<SSL_CTX*> g_legacycontexts;
+#endif
+std::list<CertKeyPair> g_certkeypairs;
+std::map<std::string, SSL_CTX*> g_contexthosts;
+
+bool applyTLSGroups(SSL_CTX* ctx, const std::string& groups) {
+  if (groups.empty()) {
+    return true;
+  }
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L
+  if (SSL_CTX_set1_groups_list(ctx, groups.c_str()) <= 0) {
+    getLogger()->log("SSLManager", "Failed to configure TLS groups '" + groups + "': " + SSLErrors(), LogLevel::ERROR);
+    ERR_clear_error();
+    return false;
+  }
+#elif OPENSSL_VERSION_NUMBER >= 0x10002000L
+  if (SSL_CTX_set1_curves_list(ctx, groups.c_str()) <= 0) {
+    getLogger()->log("SSLManager", "Failed to configure TLS curves '" + groups + "': " + SSLErrors(), LogLevel::ERROR);
+    ERR_clear_error();
+    return false;
+  }
+#else
+  getLogger()->log("SSLManager", "Configuring TLS groups requires OpenSSL 1.0.2 or newer.", LogLevel::ERROR);
+  return false;
+#endif
+  return true;
+}
+
+bool applyCertKeyPair(SSL_CTX* ctx, EVP_PKEY* pkey, X509* x509) {
+  if (SSL_CTX_use_certificate(ctx, x509) != 1) {
+    getLogger()->log("SSLManager", "Error while applying certificate: " + SSLErrors(), LogLevel::ERROR);
+    return false;
+  }
+  if (SSL_CTX_use_PrivateKey(ctx, pkey) != 1) {
+    getLogger()->log("SSLManager", "Error while applying private key: " + SSLErrors(), LogLevel::ERROR);
+    return false;
+  }
+  if (X509_check_private_key(x509, pkey) != 1) {
+    getLogger()->log("SSLManager", "Certificate and private key do not match: " + SSLErrors(), LogLevel::ERROR);
+    return false;
+  }
+  return true;
+}
 
 #if OPENSSL_VERSION_NUMBER < 0x10100000L
 std::vector<std::mutex> g_ssllocks;
@@ -280,13 +323,13 @@ std::list<std::string> getHostNamesFromCertificate(X509* cert) {
 
 int earlyCallback(SSL* ssl, int* alarm, void* arg) {
   const char* name = SSL_get_servername(ssl, TLSEXT_NAMETYPE_host_name);
-  std::map<std::string, SSLContextInfo&>::const_iterator it;
+  std::map<std::string, SSL_CTX*>::const_iterator it;
   if (name != nullptr) {
     getLogger()->log("SSLManager", std::string("TLS SNI: ") + name, LogLevel::DEBUG);
     if ((it = g_contexthosts.find(name)) != g_contexthosts.end()) {
       getLogger()->log("SSLManager", std::string("Host string ") + name + " matches certificate string " + name +
                              ", switching context", LogLevel::DEBUG);
-      if (!SSL_set_SSL_CTX(ssl, it->second.ctx)) {
+      if (!SSL_set_SSL_CTX(ssl, it->second)) {
         getLogger()->log("SSLManager", "SSL_set_SSL_CTX failed: " + SSLErrors(), LogLevel::ERROR);
         return 0;
       }
@@ -298,7 +341,7 @@ int earlyCallback(SSL* ssl, int* alarm, void* arg) {
         if (util::wildcmp(host.first.c_str(), name)) {
           getLogger()->log("SSLManager", std::string("Host string ") + name + " matches certificate string " +
                                  host.first.c_str() + ", switching context", LogLevel::DEBUG);
-          if (!SSL_set_SSL_CTX(ssl, host.second.ctx)) {
+          if (!SSL_set_SSL_CTX(ssl, host.second)) {
             getLogger()->log("SSLManager", "SSL_set_SSL_CTX failed: " + SSLErrors(), LogLevel::ERROR);
             return 0;
           }
@@ -319,6 +362,10 @@ SSL_CTX* createContext() {
 #endif
   if (!ctx) {
     getLogger()->log("SSLManager", "SSL_CTX_new failed: " + SSLErrors(), LogLevel::ERROR);
+    return nullptr;
+  }
+  if (!applyTLSGroups(ctx, g_tls_groups)) {
+    SSL_CTX_free(ctx);
     return nullptr;
   }
 /*  if (!SSL_CTX_set_cipher_list(ctx, "DEFAULT:!SEED")) {
@@ -385,41 +432,82 @@ SSL_CTX* SSLManager::getServerSSLCTX()
 {
   std::lock_guard<std::recursive_mutex> lock(g_lock);
   assert(g_initialized);
-  if (!g_contexts.size()) {
+  if (g_certkeypairs.empty()) {
     getLogger()->log("SSLManager", "Creating private key and self-signed certificate...", LogLevel::INFO);
     EVP_PKEY* pkey = createPrivateKey();
+    if (!pkey) {
+      return nullptr;
+    }
     X509* x509 = createSelfSignedCertificate(pkey);
+    if (!x509) {
+      EVP_PKEY_free(pkey);
+      return nullptr;
+    }
     if (!SSLManager::addCertKeyPair(pkey, x509)) {
       return nullptr;
     }
   }
-  return g_contexts.front().ctx;
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+  return g_servercontext;
+#else
+  return g_legacycontexts.front();
+#endif
+}
+
+bool SSLManager::setTLSGroups(const std::string& groups) {
+  std::lock_guard<std::recursive_mutex> lock(g_lock);
+  assert(g_initialized);
+  std::string previous = g_tls_groups;
+  if (g_clientcontext && !applyTLSGroups(g_clientcontext, groups)) {
+    if (!previous.empty()) {
+      applyTLSGroups(g_clientcontext, previous);
+    }
+    return false;
+  }
+  g_tls_groups = groups;
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+  if (g_servercontext && !applyTLSGroups(g_servercontext, g_tls_groups)) {
+    return false;
+  }
+#else
+  for (SSL_CTX* ctx : g_legacycontexts) {
+    if (!applyTLSGroups(ctx, g_tls_groups)) {
+      return false;
+    }
+  }
+#endif
+  for (auto& host : g_contexthosts) {
+    if (!applyTLSGroups(host.second, g_tls_groups)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 std::list<std::pair<BinaryData, BinaryData>> SSLManager::certKeyPairs() {
   std::lock_guard<std::recursive_mutex> lock(g_lock);
   std::list<std::pair<BinaryData, BinaryData>> pairs;
-  for (auto& context : g_contexts) {
+  for (auto& pair : g_certkeypairs) {
     BinaryData keydata, certdata;
-    int bufsize = i2d_PrivateKey(context.pkey, nullptr);
+    int bufsize = i2d_PrivateKey(pair.pkey, nullptr);
     if (bufsize < 0) {
       getLogger()->log("SSLManager", "i2d_PrivateKey failed: " + SSLErrors(), LogLevel::ERROR);
       continue;
     }
     keydata.resize(bufsize);
     unsigned char* buf = &keydata[0];
-    if (i2d_PrivateKey(context.pkey, &buf) < 0) {
+    if (i2d_PrivateKey(pair.pkey, &buf) < 0) {
       getLogger()->log("SSLManager", "i2d_PrivateKey failed: " + SSLErrors(), LogLevel::ERROR);
       continue;
     }
-    bufsize = i2d_X509(context.cert, nullptr);
+    bufsize = i2d_X509(pair.cert, nullptr);
     if (bufsize < 0) {
       getLogger()->log("SSLManager", "i2d_X509 failed: " + SSLErrors(), LogLevel::ERROR);
       continue;
     }
     certdata.resize(bufsize);
     buf = &certdata[0];
-    if (i2d_X509(context.cert, &buf) < 0) {
+    if (i2d_X509(pair.cert, &buf) < 0) {
       getLogger()->log("SSLManager", "i2d_X509 failed: " + SSLErrors(), LogLevel::ERROR);
       continue;
     }
@@ -431,6 +519,10 @@ std::list<std::pair<BinaryData, BinaryData>> SSLManager::certKeyPairs() {
 bool SSLManager::addCertKeyPair(const BinaryData& key, const BinaryData& cert) {
   std::lock_guard<std::recursive_mutex> lock(g_lock);
   assert(g_initialized);
+  if (key.empty() || cert.empty()) {
+    getLogger()->log("SSLManager", "Cannot load empty certificate or private key data.", LogLevel::ERROR);
+    return false;
+  }
   const unsigned char* bufStart = &cert[0];
   X509* x509 = d2i_X509(nullptr, &bufStart, cert.size());
   if (!x509) { // PEM format?
@@ -457,17 +549,20 @@ bool SSLManager::addCertKeyPair(const BinaryData& key, const BinaryData& cert) {
     BIO* bio = BIO_new(BIO_s_mem());
     if (!bio) {
       getLogger()->log("SSLManager", "BIO_new failed.", LogLevel::ERROR);
+      X509_free(x509);
       return false;
     }
     if (!(BIO_write(bio, &key[0], key.size()) > 0)) {
       getLogger()->log("SSLManager", "BIO_write failed.", LogLevel::ERROR);
       BIO_free(bio);
+      X509_free(x509);
       return false;
     }
     pkey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
     BIO_free(bio);
     if (!pkey) {
       getLogger()->log("SSLManager", "Error while parsing private key: " + SSLErrors(), LogLevel::ERROR);
+      X509_free(x509);
       return false;
     }
   }
@@ -477,41 +572,105 @@ bool SSLManager::addCertKeyPair(const BinaryData& key, const BinaryData& cert) {
 bool SSLManager::addCertKeyPair(EVP_PKEY* pkey, X509* x509) {
   std::lock_guard<std::recursive_mutex> lock(g_lock);
   assert(g_initialized);
-  if (x509 != nullptr && pkey != nullptr) {
-    SSL_CTX* ctx = createServerContext();
-    if (!ctx) {
-      return false;
+  if (x509 == nullptr || pkey == nullptr) {
+    if (x509 != nullptr) {
+      X509_free(x509);
     }
-    if (SSL_CTX_use_certificate(ctx, x509) != 1) {
-      getLogger()->log("SSLManager", "Error while applying certificate: " + SSLErrors(), LogLevel::ERROR);
-      SSL_CTX_free(ctx);
-      return false;
+    if (pkey != nullptr) {
+      EVP_PKEY_free(pkey);
     }
-    if (SSL_CTX_use_PrivateKey(ctx, pkey) != 1) {
-      getLogger()->log("SSLManager", "Error while applying private key: " + SSLErrors(), LogLevel::ERROR);
-      SSL_CTX_free(ctx);
-      return false;
-    }
-    std::list<std::string> hostNames = getHostNamesFromCertificate(x509);
-    g_contexts.push_back(SSLContextInfo(ctx, pkey, x509));
-    for (auto& hostName : hostNames) {
-      std::pair<std::string, SSLContextInfo&> pair(hostName, g_contexts.back());
-      g_contexthosts.insert(pair);
-    }
-    return true;
+    return false;
   }
-  return false;
+  if (X509_check_private_key(x509, pkey) != 1) {
+    getLogger()->log("SSLManager", "Certificate and private key do not match: " + SSLErrors(), LogLevel::ERROR);
+    X509_free(x509);
+    EVP_PKEY_free(pkey);
+    return false;
+  }
+  std::list<std::string> hostNames = getHostNamesFromCertificate(x509);
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+  if (!g_servercontext) {
+    g_servercontext = createServerContext();
+    if (!g_servercontext) {
+      X509_free(x509);
+      EVP_PKEY_free(pkey);
+      return false;
+    }
+  }
+  if (!applyCertKeyPair(g_servercontext, pkey, x509)) {
+    X509_free(x509);
+    EVP_PKEY_free(pkey);
+    return false;
+  }
+  for (auto& hostName : hostNames) {
+    auto it = g_contexthosts.find(hostName);
+    if (it == g_contexthosts.end()) {
+      SSL_CTX* ctx = createServerContext();
+      if (!ctx) {
+        X509_free(x509);
+        EVP_PKEY_free(pkey);
+        return false;
+      }
+      if (!applyCertKeyPair(ctx, pkey, x509)) {
+        SSL_CTX_free(ctx);
+        X509_free(x509);
+        EVP_PKEY_free(pkey);
+        return false;
+      }
+      g_contexthosts.insert(std::make_pair(hostName, ctx));
+    }
+    else if (!applyCertKeyPair(it->second, pkey, x509)) {
+      X509_free(x509);
+      EVP_PKEY_free(pkey);
+      return false;
+    }
+  }
+  g_certkeypairs.push_back(CertKeyPair{pkey, x509});
+  return true;
+#else
+  SSL_CTX* ctx = createServerContext();
+  if (!ctx) {
+    X509_free(x509);
+    EVP_PKEY_free(pkey);
+    return false;
+  }
+  if (!applyCertKeyPair(ctx, pkey, x509)) {
+    SSL_CTX_free(ctx);
+    X509_free(x509);
+    EVP_PKEY_free(pkey);
+    return false;
+  }
+  g_legacycontexts.push_back(ctx);
+  g_certkeypairs.push_back(CertKeyPair{pkey, x509});
+  for (auto& hostName : hostNames) {
+    g_contexthosts.insert(std::make_pair(hostName, ctx));
+  }
+  return true;
+#endif
 }
 
 void SSLManager::clearCertKeyPairs() {
   std::lock_guard<std::recursive_mutex> lock(g_lock);
-  for (auto& context : g_contexts) {
-    SSL_CTX_free(context.ctx);
-    X509_free(context.cert);
-    EVP_PKEY_free(context.pkey);
+#if OPENSSL_VERSION_NUMBER >= 0x40100000L
+  if (g_servercontext) {
+    SSL_CTX_free(g_servercontext);
+    g_servercontext = nullptr;
   }
+  for (auto& host : g_contexthosts) {
+    SSL_CTX_free(host.second);
+  }
+#else
+  for (SSL_CTX* ctx : g_legacycontexts) {
+    SSL_CTX_free(ctx);
+  }
+  g_legacycontexts.clear();
+#endif
   g_contexthosts.clear();
-  g_contexts.clear();
+  for (auto& pair : g_certkeypairs) {
+    EVP_PKEY_free(pair.pkey);
+    X509_free(pair.cert);
+  }
+  g_certkeypairs.clear();
 }
 
 const char* SSLManager::getCipher(SSL* ssl) {

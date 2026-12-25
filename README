@@ -3,10 +3,12 @@
 |  _| . | . |   |  _| . |
 |___|___|___|_|_|___|___|
 
-cbbncd-0.25-franken
+cbbncd-0.26-franken
 
 This is an FTP control channel+traffic bouncer.
-It works with glftpd and any other ftpd that supports IDNT.
+It supports only the latest git of glftpd's PQ branch
+(https://github.com/fred0r/glftpd/tree/PQ). Older glftpd snapshots, releases,
+and other FTP servers are not supported.
 The connection data is embedded into the executable and is (optionally)
 encrypted with AES-256.
 
@@ -38,17 +40,59 @@ The encrypted-data-string can be retrieved by checking the resulting
 BNCDATA parameter in the final link command during regular interactive
 compilation.
 
+TLS notes:
+
+  cbbncd intercepts explicit AUTH TLS/AUTH SSL control-channel upgrades. It
+  does not support implicit TLS control connections. When traffic bouncing is
+  enabled, a certificate is required; use CERTFILE/KEYFILE (or provide
+  cert/key in DATA) for a stable certificate across rebuilds.
+
+  Post-quantum TLS is supported on OpenSSL 4.1.1+ and follows the latest git of
+  glftpd's PQ branch (https://github.com/fred0r/glftpd/tree/PQ). Like glftpd's
+  PQ branch, it is strictly opt-in:
+
+  - TLS key-exchange groups default to the classical-only list
+    "X25519:secp256r1:secp384r1:secp521r1". To opt in to ML-KEM key exchange,
+    pass TLS_GROUPS at build time (or tlsgroups= in DATA), for example:
+      make ... TLS_GROUPS=SecP384r1MLKEM1024:X25519:secp384r1
+    Pure ML-KEM groups require TLS 1.3, e.g.:
+      make ... TLS_GROUPS=SecP384r1MLKEM1024:MLKEM1024
+    CURVES_LIST is accepted as a backwards-compatible alias; do not set both
+    TLS_GROUPS and CURVES_LIST.
+
+  - Additional ML-DSA/SLH-DSA server certificates may be provided at build
+    time with MLDSA_CERT_FILE/MLDSA_KEY_FILE and
+    SLHDSA_CERT_FILE/SLHDSA_KEY_FILE. Supported post-quantum certificate
+    profiles are ML-DSA-87 and SLH-DSA-SHA2-256s. The key file defaults to the
+    certificate file (combined key+cert PEM). The classical CERTFILE/KEYFILE
+    remains the fallback; OpenSSL automatically selects the best certificate
+    type supported by the client. Example:
+      openssl genpkey -algorithm ML-DSA-87 -out mldsa.key
+      openssl req -new -x509 -key mldsa.key -out mldsa.crt -days 365 -subj /CN=localhost/
+      make ... AUTOGENCERT=false CERTFILE=ec.pem KEYFILE=ec.key \
+        MLDSA_CERT_FILE=mldsa.crt MLDSA_KEY_FILE=mldsa.key
+
 Changelog:
 
-0.25-franken:
-  - Added franken versioning (r0.25-franken-<githash>)
+0.26-franken:
+  - Added opt-in post-quantum TLS support (ML-KEM groups and optional
+    ML-DSA/SLH-DSA server certificates), matching the latest git of glftpd's
+    PQ branch
+  - Added franken versioning (r0.26-franken-<githash>)
   - Disabled core dumps on startup to protect sensitive data in memory
   - Fixed critical security vulnerabilities and memory safety issues
   - Fixed buffer handling and input validation bugs
   - Switched build-time data encryption to AES-256-GCM with 600k PBKDF2
     iterations; legacy Salted__ AES-256-CBC data remains readable
   - Added OpenSSL 4.1 compatibility
+  - Merged cbbncd 0.26 fixes (malformed PORT/EPRT crash and identd command
+    injection)
+  - Removed legacy glftpd compatibility workarounds; only the latest git of
+    glftpd's PQ branch is supported
 
+0.26 (2026-09-30):
+  - Fixed a crash when sending a malformed PORT/EPRT
+  - Fixed command injection through a malicious identd
 0.25 (2025-12-27):
   - Fixed build issues on FreeBSD
 0.24 (2024-01-21):

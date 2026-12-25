@@ -55,10 +55,19 @@ application: core $(CRYPTTOOL)
 	$(eval USEKEYFILE := $(shell if [ "$(USETRAFFIC)" = "true" ] && [ "$(USEAUTOGENCERT)" = "false" ] && [ -n "$(USECERTFILE)" ] && [ -z $(USEKEY) ]; then if [ -z "$(KEYFILE)" ] && [ -z "$(DATA)" ]; then echo $$(read -p "Private key file [$(LASTKEYFILE)]: " REPLY; if [ -n "$$REPLY" ]; then echo $$REPLY; else echo $(LASTKEYFILE); fi); else echo $(KEYFILE); fi; else echo ""; fi))
 	$(eval USEKEY := $(shell if [ -z "$(USEKEY)" ] && [ -n "$(USEKEYFILE)" ]; then openssl pkey -in $(USEKEYFILE) -outform der | openssl base64 -A; else echo $(USEKEY); fi))
 	$(eval USEKEY := $(shell if [ -z "$(USEKEY)" ] && [ -n "$(GENKEY)" ]; then echo $(GENKEY); else echo $(USEKEY); fi))
+	@if [ -n "$(TLS_GROUPS)" ] && [ -n "$(CURVES_LIST)" ]; then echo "ERROR: Configure only one of TLS_GROUPS or CURVES_LIST."; exit 1; fi
 	@if [ "$(USETRAFFIC)" = "true" ] && [ -z "$(USEKEY)" ]; then echo -e "ERROR: No private key found."; exit 1; fi
+	@if [ -n "$(MLDSA_KEY_FILE)" ] && [ -z "$(MLDSA_CERT_FILE)" ]; then echo "ERROR: MLDSA_KEY_FILE requires MLDSA_CERT_FILE."; exit 1; fi
+	@if [ -n "$(SLHDSA_KEY_FILE)" ] && [ -z "$(SLHDSA_CERT_FILE)" ]; then echo "ERROR: SLHDSA_KEY_FILE requires SLHDSA_CERT_FILE."; exit 1; fi
+	$(eval USEMLDSA_CERT := $(shell if [ -n "$(MLDSA_CERT_FILE)" ]; then openssl x509 -in "$(MLDSA_CERT_FILE)" -outform der 2>/dev/null | openssl base64 -A; else echo ""; fi))
+	$(eval USEMLDSA_KEY := $(shell if [ -n "$(MLDSA_CERT_FILE)" ]; then openssl pkey -in "$(if $(MLDSA_KEY_FILE),$(MLDSA_KEY_FILE),$(MLDSA_CERT_FILE))" -outform der 2>/dev/null | openssl base64 -A; else echo ""; fi))
+	$(eval USHSLHDSA_CERT := $(shell if [ -n "$(SLHDSA_CERT_FILE)" ]; then openssl x509 -in "$(SLHDSA_CERT_FILE)" -outform der 2>/dev/null | openssl base64 -A; else echo ""; fi))
+	$(eval USHSLHDSA_KEY := $(shell if [ -n "$(SLHDSA_CERT_FILE)" ]; then openssl pkey -in "$(if $(SLHDSA_KEY_FILE),$(SLHDSA_KEY_FILE),$(SLHDSA_CERT_FILE))" -outform der 2>/dev/null | openssl base64 -A; else echo ""; fi))
+	@if [ -n "$(MLDSA_CERT_FILE)" ] && { [ -z "$(USEMLDSA_CERT)" ] || [ -z "$(USEMLDSA_KEY)" ]; }; then echo "ERROR: Failed to read ML-DSA certificate/key: $(MLDSA_CERT_FILE)"; exit 1; fi
+	@if [ -n "$(SLHDSA_CERT_FILE)" ] && { [ -z "$(USHSLHDSA_CERT)" ] || [ -z "$(USHSLHDSA_KEY)" ]; }; then echo "ERROR: Failed to read SLH-DSA certificate/key: $(SLHDSA_CERT_FILE)"; exit 1; fi
 	$(eval ENCRYPT := $(shell if ( [ "$(USETRAFFIC)" = "false" ] || [ -n "$(USEKEY)" ]) && [ -z "$(DATA)" ] && ( [ -z "$(PORT)" ] || [ -z "$(HOST)" ] || [ -z "$(IDENT)" ] || [ -z "$(IPIF)" ] || [ -z "$(TRAFFIC)" ]); then echo $$(read -p "Encrypt data [y]: " REPLY; if [ -z "$$REPLY" ] || [ "$$REPLY" != "n" ]; then echo "1"; else echo ""; fi); fi))
 	$(eval LASTDATA := port=$(USEPORT);host=$(USEHOST);ident=$(USEIDENT);noidnt=$(USENOIDNT);bind=$(USEBIND);ipif=$(USEIPIF);traffic=$(USETRAFFIC);nat=$(USENAT);natip=$(USENATIP);pasvportrange=$(USEPASVPORTRANGE);autogencert=$(USEAUTOGENCERT);certfile=$(USECERTFILE);keyfile=$(USEKEYFILE))
-	$(eval AGGDATA := port=$(USEPORT);host=$(USEHOST);ident=$(USEIDENT);noidnt=$(USENOIDNT);bind=$(USEBIND);ipif=$(USEIPIF);traffic=$(USETRAFFIC);nat=$(USENAT);natip=$(USENATIP);pasvportrange=$(USEPASVPORTRANGE);cert=$(USECERT);key=$(USEKEY))
+	$(eval AGGDATA := port=$(USEPORT);host=$(USEHOST);ident=$(USEIDENT);noidnt=$(USENOIDNT);bind=$(USEBIND);ipif=$(USEIPIF);traffic=$(USETRAFFIC);nat=$(USENAT);natip=$(USENATIP);pasvportrange=$(USEPASVPORTRANGE);cert=$(USECERT);key=$(USEKEY);tlsgroups=$(if $(TLS_GROUPS),$(TLS_GROUPS),$(CURVES_LIST));mldsacert=$(USEMLDSA_CERT);mldsakey=$(USEMLDSA_KEY);slhdsacert=$(USHSLHDSA_CERT);slhdsakey=$(USHSLHDSA_KEY))
 	$(eval ENCDATA := $(shell if [ -n "$(ENCRYPT)" ]; then echo -n "$(AGGDATA)" | ./$(CRYPTTOOL); fi))
 	@rm -f .last
 	@if [ -z "$(DATA)" ] && ( [ -z "$(ENCRYPT)" ] || [ -z "$(ENCDATA)" ] ); then echo "$(LASTDATA)" | sed s/\;/\\n/g > .last; fi
